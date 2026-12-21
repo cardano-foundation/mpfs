@@ -132,6 +132,11 @@ export const createIndexer = async (
     client.reply(async response => {
         const release = await stop.acquire(); // In case we should pause the indexer
         try {
+            if (response.error) {
+                throw new Error(
+                    `Ogmios RPC error (${response.id}): ${JSON.stringify(response.error)}`
+                );
+            }
             switch (response.id) {
                 case 'intersection':
                     if (!response.result.intersection) {
@@ -170,29 +175,25 @@ export const createIndexer = async (
                                 const slot = new RollbackKey(
                                     response.result.block.slot
                                 );
-                                const inputRefs = response.result.block
-                                    .transactions
-                                    ? response.result.block.transactions.flatMap(
-                                          tx => tx.inputs.map(inputToOutputRef)
-                                      )
-                                    : [];
-                                await checkpoints.putCheckpoint(
-                                    { slot, id: response.result.block.id },
-
-                                    inputRefs
+                                const transactions =
+                                    response.result.block.transactions ?? [];
+                                const inputRefs = transactions.flatMap(tx =>
+                                    (tx.inputs ?? []).map(inputToOutputRef)
                                 );
-                                if (response.result.block.transactions) {
+                                if (transactions.length > 0) {
                                     const blockCtx: BlockCtx = {
                                         id: response.result.block.id,
                                         height:
-                                            response.result.block.height ??
-                                            null
+                                            response.result.block.height ?? null
                                     };
-                                    for (const tx of response.result.block
-                                        .transactions) {
+                                    for (const tx of transactions) {
                                         await process(slot, tx, blockCtx);
                                     }
                                 }
+                                await checkpoints.putCheckpoint(
+                                    { slot, id: response.result.block.id },
+                                    inputRefs
+                                );
                             }
                             client.nextBlock();
                             break;

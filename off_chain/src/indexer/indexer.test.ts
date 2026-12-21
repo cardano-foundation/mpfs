@@ -20,7 +20,13 @@ vi.mock('ws', async () => {
                     0
                 );
             }
-            forward(height: number) {
+            errorResponse(id: string, error: any) {
+                setTimeout(
+                    () => this.emit('message', JSON.stringify({ id, error })),
+                    0
+                );
+            }
+            forward(height: number, transactions: any[] = []) {
                 this.height = height;
                 this.response('block', {
                     direction: 'forward',
@@ -28,7 +34,7 @@ vi.mock('ws', async () => {
                         slot: height,
                         height,
                         id: String(height),
-                        transactions: []
+                        transactions
                     }
                 });
             }
@@ -75,6 +81,134 @@ describe('Indexer block waits', () => {
         } finally {
             await indexer.close();
             vi.clearAllTimers();
+        }
+    });
+
+    it('persists checkpoint only after all block transactions have been processed (#18)', async () => {
+        const events: string[] = [];
+        const putCheckpoint = vi.fn(async (cp: any) => {
+            events.push(`checkpoint:${cp.id}`);
+        });
+        const checkpoints = {
+            getIntersections: async () => ['origin'],
+            putCheckpoint
+        };
+        const processTx = vi.fn(async (_slot: any, tx: any) => {
+            events.push(`process:${tx.id}`);
+        });
+
+        const indexer = await createIndexer(
+            { checkpoints } as any,
+            processTx,
+            'ws://controlled-test'
+        );
+        try {
+            await new Promise(r => setTimeout(r, 20));
+            events.length = 0;
+            putCheckpoint.mockClear();
+
+            transport.client.forward(11, [
+                { id: 'tx-1', inputs: [] },
+                { id: 'tx-2', inputs: [{ transaction: { id: 'a' }, index: 0 }] }
+            ]);
+            await new Promise(r => setTimeout(r, 20));
+
+            expect(events).toEqual([
+                'process:tx-1',
+                'process:tx-2',
+                'checkpoint:11'
+            ]);
+        } finally {
+            await indexer.close();
+        }
+    });
+
+    it('does not persist checkpoint when processing throws mid-block (#18)', async () => {
+        const putCheckpoint = vi.fn(async () => {});
+        const checkpoints = {
+            getIntersections: async () => ['origin'],
+            putCheckpoint
+        };
+        const processTx = vi.fn(async (_slot: any, tx: any) => {
+            if (tx.id === 'tx-boom') {
+                throw new Error('mid-block failure');
+            }
+        });
+
+        const indexer = await createIndexer(
+            { checkpoints } as any,
+            processTx,
+            'ws://controlled-test'
+        );
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => {
+            unhandled.push(reason);
+        };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            await new Promise(r => setTimeout(r, 20));
+            putCheckpoint.mockClear();
+
+            transport.client.forward(12, [
+                { id: 'tx-ok', inputs: [] },
+                { id: 'tx-boom', inputs: [] },
+                { id: 'tx-after', inputs: [] }
+            ]);
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(putCheckpoint).not.toHaveBeenCalled();
+            expect(unhandled.length).toBeGreaterThan(0);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+            await indexer.close();
+        }
+    });
+
+    it('handles forward block transactions with omitted inputs and surfaces JSON-RPC errors cleanly', async () => {
+        const putCheckpoint = vi.fn(async () => {});
+        const checkpoints = {
+            getIntersections: async () => ['origin'],
+            putCheckpoint
+        };
+        const seen: string[] = [];
+        const indexer = await createIndexer(
+            { checkpoints } as any,
+            async (_slot: any, tx: any) => {
+                seen.push(tx.id);
+            },
+            'ws://controlled-test'
+        );
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => {
+            unhandled.push(reason);
+        };
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            await new Promise(r => setTimeout(r, 20));
+            putCheckpoint.mockClear();
+
+            transport.client.forward(13, [{ id: 'tx-no-inputs' }]);
+            await new Promise(r => setTimeout(r, 20));
+
+            expect(seen).toEqual(['tx-no-inputs']);
+            expect(putCheckpoint).toHaveBeenCalledTimes(1);
+
+            transport.client.errorResponse('block', {
+                code: 1000,
+                message: 'No intersection found'
+            });
+            await new Promise(r => setTimeout(r, 20));
+
+            expect(
+                unhandled.some(
+                    err =>
+                        err instanceof Error &&
+                        err.message.includes('No intersection found')
+                )
+            ).toBe(true);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+            await indexer.close();
         }
     });
 });
