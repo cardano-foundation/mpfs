@@ -72,17 +72,15 @@ export const createProcess =
                 }
             }
         }
-        for (
-            let outputIndex = 0;
-            outputIndex < tx.outputs.length;
-            outputIndex++
-        ) {
-            const output = tx.outputs[outputIndex];
+        const outputs = tx.outputs ?? [];
+        const inputs = tx.inputs ?? [];
+        for (let outputIndex = 0; outputIndex < outputs.length; outputIndex++) {
+            const output = outputs[outputIndex];
             if (output.address !== address) {
                 break; // skip outputs not to the caging script address
             }
 
-            const asset = output.value[policyId];
+            const asset = output.value?.[policyId];
 
             if (asset) {
                 const tokenId = Object.keys(asset)[0];
@@ -92,7 +90,7 @@ export const createProcess =
 
                     if (present) {
                         let changes: UnslottedChange[] = [];
-                        for (const input of tx.inputs) {
+                        for (const input of inputs) {
                             const ref = inputToOutputRef(input);
 
                             const request = await state.request(ref);
@@ -182,9 +180,8 @@ export const createProcess =
                 });
             }
         }
-        const inputs = tx.inputs;
         for (const input of inputs) {
             const ref = inputToOutputRef(input);
-            state.removeRequest({ slot: slotNumber, value: ref }); // delete requests from inputs
+            await state.removeRequest({ slot: slotNumber, value: ref }); // delete requests from inputs
         }
     };
